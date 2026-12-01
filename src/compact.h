@@ -12,9 +12,10 @@ struct CompactStats {
     uint64_t bytes_before = 0, bytes_after = 0;
     uint64_t instances_before = 0, instances_after = 0;
     uint64_t sets_triangulated = 0, sets_left = 0;  // face sets; left: a texture map, or a face that couldn't be triangulated
-    uint64_t sets_cut = 0;                          // left exactly as they were, as openings cut them or are made of them
+    uint64_t sets_cut = 0;                          // faces left as they were, as openings cut them or are made of them
     uint64_t faces_left = 0;
-    uint64_t styles_shared = 0;                     // colours and styles written once, as another the same is
+    uint64_t cut_lists_shortened = 0;               // point lists of cut sets, written to a micrometre
+    uint64_t styles_shared = 0;                    // colours and styles written once, as another the same is
     uint64_t no_area_removed = 0, no_area_left = 0;  // triangles and faces with no area once rounded; left: all a set had
     bool rounded = false;                           // false if the model's length unit isn't known
 };

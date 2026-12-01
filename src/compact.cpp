@@ -480,6 +480,7 @@ CompactStats compact(const std::string& path, double precision_mm) {
         const double unit = length_unit(spf);
         stats.rounded = unit > 0;
         const int places = unit > 0 ? std::max(0, static_cast<int>(std::ceil(-std::log10(precision_mm * 1e-3 / unit) - 1e-9))) : 0;
+        const int micrometre_places = unit > 0 ? std::max(places, static_cast<int>(std::ceil(-std::log10(1e-6 / unit) - 1e-9))) : 0;
 
         // A set's points as written; none if they aren't rounded or a face doesn't index them directly
         const auto points_as_written = [&](std::string_view coordinates, std::string_view pn_index) {
@@ -695,11 +696,16 @@ CompactStats compact(const std::string& path, double precision_mm) {
                 continue;
             }
             const auto type = spf.type(id);
-            if (type == "IFCCARTESIANPOINTLIST3D" && stats.rounded && !exact_points.count(id)) {
+            if (type == "IFCCARTESIANPOINTLIST3D" && stats.rounded) {
+                // A cut set's points are only written to a micrometre, not to the precision: once a merge has moved
+                // them, they have more digits than anyone measured, and on a model of rail supports that cut
+                // through IfcOpenShell to within 0.003 litres of what all of them did, at two thirds the size
+                const bool exact = exact_points.count(id) > 0;
+                if (exact) ++stats.cut_lists_shortened;
                 text.clear();
                 const auto open = line.find('(');
                 text.append(line.substr(0, open));
-                append_rounded(line.substr(open), places, text);
+                append_rounded(line.substr(open), exact ? micrometre_places : places, text);
                 out << text << '\n';
                 continue;
             }

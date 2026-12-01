@@ -1356,7 +1356,7 @@ int split_model(const fs::path& input, const SplitOptions& options, const Rules&
         const CompactStats& federated = compacted[FEDERATION];
         std::cout << "  federate written compactly: " << mb(federated.bytes_before) << " -> " << mb(federated.bytes_after) << " MB, "
                   << federated.instances_before << " -> " << federated.instances_after << " instances, " << federated.sets_triangulated << " face sets as triangles, "
-                  << federated.sets_left << " left as polygons (" << federated.faces_left << " faces), " << federated.sets_cut << " left exactly as they were, as openings touch them, "
+                  << federated.sets_left << " left as polygons (" << federated.faces_left << " faces), " << federated.sets_cut << " left as they were, as openings touch them, but for their points written to a micrometre, "
                   << federated.no_area_removed << " faces with no area removed, " << federated.styles_shared << " colours and styles written once, as others are the same\n";
         if (federated.no_area_left) std::cout << "  warning: " << federated.no_area_left << " faces with no area kept, as all their set had\n";
         if (!federated.rounded) std::cout << "  warning: the model's length unit isn't plain SI, so coordinates weren't rounded\n";
