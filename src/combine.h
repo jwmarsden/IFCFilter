@@ -20,6 +20,7 @@ struct CombineOptions {
     // A CSV that says, model by model, what each goes into, instead of going by name_part. If it isn't there, it's
     // written, listing every model with what it holds and nothing filled in, and nothing is combined. If it is,
     // models not in it yet are added, and each name in its combined column is written as one file.
+    // For split runs, output_folder selects the discipline folder for the combined output; a blank keeps the default.
     std::string register_path;
 };
 
@@ -28,9 +29,15 @@ int combine(const CombineOptions& options);
 
 // A register's groups: each model, by its name, and the name of what it goes into. Models left blank aren't in it.
 std::map<std::string, std::string> combine_groups(const std::string& register_path);
+// Explicit output folder per combined group; blank entries use the original default.
+std::map<std::string, std::string> combine_output_folders(const std::string& register_path);
 // SKIP in the combined column: a model that split leaves out of the run altogether. Their stems, in lower case.
 bool is_skip(std::string combined);
 std::set<std::string> combine_skipped(const std::string& register_path);
+// Says which of the register's models, of the disciplines given (in upper case), aren't among the models, and adds a
+// row at its end for each model it hasn't got, with nothing in its combined column. Models are matched by file
+// name, without .ifc, in any case, as split matches them. Returns how many were added.
+size_t check_register(const std::string& register_path, const std::vector<std::filesystem::path>& models, const std::set<std::string>& disciplines);
 
 // Writes federation files as one, at out_path. Returns false, having said why, if they can't be; summary says
 // what it came to.

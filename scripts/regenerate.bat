@@ -52,8 +52,10 @@ if not exist "%EXE%" (
 
 set FOLDERS=
 set OPTIONS=
+set FULL_REGENERATE=
 for %%A in (!ARGUMENTS!) do (
     set ARG=%%A
+    if /i "%%A"=="--all" set FULL_REGENERATE=1
     if "!ARG:~0,1!"=="-" (
         set OPTIONS=!OPTIONS! %%A
     ) else if /i "%%~A"=="SW" (
@@ -70,6 +72,7 @@ for %%A in (!ARGUMENTS!) do (
     )
 )
 if "%FOLDERS%"=="" (
+    set FULL_REGENERATE=1
     for /d %%D in ("%INPUT%\*") do if /i not "%%~nxD"=="SW" if /i not "%%~nxD"=="TW" set FOLDERS=!FOLDERS! "%%~fD"
 )
 
@@ -80,6 +83,14 @@ set SITELOOKUP=--site-lookup "%IFC_DATA_DIR%\site-id-lookup.xlsx"
 set PROPSCHEMA=--property-schema "%IFC_DATA_DIR%\site-id-attributes.xlsx"
 set COMBINE=
 if exist "%SOURCE%\combine.csv" set COMBINE=--combine "%SOURCE%\combine.csv"
+
+if defined FULL_REGENERATE (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%SOURCE%\scripts\archive-output.ps1" -Output "%OUT%"
+    if errorlevel 1 (
+        echo Archive failed; no models were processed.
+        goto :done
+    )
+)
 
 echo Regenerating into %OUT%
 echo from:%FOLDERS%

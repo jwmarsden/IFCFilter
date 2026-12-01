@@ -102,7 +102,9 @@ void load_location_corrections(const fs::path& path, const fs::path& input, cons
     size_t other_model=0, applied=0;
     for(const auto& [id,location] : read_edit_log(path,input,spf,"LOCATION","location",other_model)) {
         if(location.empty()) continue;  // taken away
-        corrections[id].location=location;
+        auto& correction=corrections[id];
+        correction.location_cleared = location == "__CLEAR_LOCATION__";
+        correction.location = correction.location_cleared ? "" : location;
         ++applied;
     }
     std::cout<<"  "<<applied<<" location corrections applied from "<<path.string();

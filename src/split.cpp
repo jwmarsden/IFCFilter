@@ -131,7 +131,7 @@ struct Rules {
         return rules;
     }
 
-    void add(const std::string& path, const std::string& line, bool schema_too) {
+    void add(const std::string& from, const std::string& line, bool schema_too) {
         Rules& rules = *this;
         {
             const auto space = line.find(' ');
@@ -146,13 +146,13 @@ struct Rules {
             else if (action == "envelope-style") {
                 auto name = trimmed(family);
                 std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (name.empty()) throw std::runtime_error(path + ": envelope-style requires a surface style name");
+                if (name.empty()) throw std::runtime_error(from + ": envelope-style requires a surface style name");
                 rules.envelope_styles.push_back(name);
             }
             else if (action == "skip-name") {
                 auto name = trimmed(family);
                 std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (name.empty()) throw std::runtime_error(path + ": skip-name requires an element name");
+                if (name.empty()) throw std::runtime_error(from + ": skip-name requires an element name");
                 rules.skip_names.push_back(name);
             }
             else if (action == "cull-at-origin") rules.cull_at_origin = std::stod(family);
@@ -162,7 +162,7 @@ struct Rules {
                 const auto dot = family.find('.');
                 const auto equals = family.find('=');
                 if (dot == std::string::npos || equals == std::string::npos || equals < dot || last == std::string::npos || last < equals) {
-                    throw std::runtime_error(path + ": forward-if needs SET.PROPERTY=VALUE MM: " + family);
+                    throw std::runtime_error(from + ": forward-if needs SET.PROPERTY=VALUE MM: " + family);
                 }
                 rules.forward.push_back({family.substr(0, dot), family.substr(dot + 1, equals - dot - 1), trimmed(family.substr(equals + 1, last - equals - 1)),
                                          std::stod(family.substr(last + 1))});
@@ -170,17 +170,17 @@ struct Rules {
             else if (action == "hidden-small-parts-if") {
                 const auto dot = family.find('.');
                 const auto equals = family.find('=');
-                if (dot == std::string::npos || equals == std::string::npos || equals < dot) throw std::runtime_error(path + ": " + action + " needs SET.PROPERTY=VALUE: " + family);
+                if (dot == std::string::npos || equals == std::string::npos || equals < dot) throw std::runtime_error(from + ": " + action + " needs SET.PROPERTY=VALUE: " + family);
                 rules.small_parts.push_back({family.substr(0, dot), family.substr(dot + 1, equals - dot - 1), trimmed(family.substr(equals + 1)), HIDDEN});
             }
             else if (action == "keep-if" || action == "hidden-if" || action == "hidden-tree-if" || action == "envelope-if" || action == "skip-if") {
                 const auto equals = family.find('=');
                 // Exporters can use bracketed property-set names such as [Generic].[Graphic3d].
                 const auto dot = !family.empty() && family.front() == '[' && equals != std::string::npos ? family.rfind('.', equals) : family.find('.');
-                if (dot == std::string::npos || equals == std::string::npos || equals < dot) throw std::runtime_error(path + ": " + action + " needs SET.PROPERTY=VALUE: " + family);
+                if (dot == std::string::npos || equals == std::string::npos || equals < dot) throw std::runtime_error(from + ": " + action + " needs SET.PROPERTY=VALUE: " + family);
                 rules.by_property.push_back({family.substr(0, dot), family.substr(dot + 1, equals - dot - 1), trimmed(family.substr(equals + 1)), action == "keep-if" ? FEDERATION : action == "envelope-if" ? ENVELOPES : HIDDEN, action == "hidden-tree-if", action == "skip-if"});
             }
-            else throw std::runtime_error(path + (schema_too ? ": unknown rule " : ": except can't be used with ") + action);
+            else throw std::runtime_error(from + (schema_too ? ": unknown rule " : ": except can't be used with ") + action);
         }
     }
 };
@@ -1357,7 +1357,7 @@ int split_model(const fs::path& input, const SplitOptions& options, const Rules&
         std::cout << "  federate written compactly: " << mb(federated.bytes_before) << " -> " << mb(federated.bytes_after) << " MB, "
                   << federated.instances_before << " -> " << federated.instances_after << " instances, " << federated.sets_triangulated << " face sets as triangles, "
                   << federated.sets_left << " left as polygons (" << federated.faces_left << " faces), " << federated.sets_cut << " left exactly as they were, as openings touch them, "
-                  << federated.no_area_removed << " faces with no area removed\n";
+                  << federated.no_area_removed << " faces with no area removed, " << federated.styles_shared << " colours and styles written once, as others are the same\n";
         if (federated.no_area_left) std::cout << "  warning: " << federated.no_area_left << " faces with no area kept, as all their set had\n";
         if (!federated.rounded) std::cout << "  warning: the model's length unit isn't plain SI, so coordinates weren't rounded\n";
     }
@@ -1523,6 +1523,7 @@ void run_in_parallel(const std::vector<fs::path>& models, const SplitOptions& op
 bool combine_all(const std::vector<fs::path>& models, const SplitOptions& options) {
     const auto& groups = groups_of(options);
     if (groups.empty()) return true;
+    const auto output_folders = combine_output_folders(options.combine_path);
     std::map<std::string, std::vector<fs::path>> parts;
     std::map<std::string, std::string> discipline_of;
     std::map<fs::path, std::set<std::string>> corrected;  // each federation file's site IDs from corrections
@@ -1536,7 +1537,8 @@ bool combine_all(const std::vector<fs::path>& models, const SplitOptions& option
     const auto register_time = fs::last_write_time(options.combine_path);
     bool ok = true;
     for (const auto& [name, files] : parts) {
-        const auto out = fs::path(options.out_dir) / FOLDERS[FEDERATION] / discipline_of[name] /
+        const auto folder = output_folders.find(name);
+        const auto out = fs::path(options.out_dir) / FOLDERS[FEDERATION] / (folder == output_folders.end() ? discipline_of[name] : folder->second) /
                          (name.size() > 4 && name.substr(name.size() - 4) == ".ifc" ? name : name + SUFFIXES[FEDERATION]);
         const bool missing = std::any_of(files.begin(), files.end(), [](const fs::path& p) { return !fs::exists(p); });
         if (missing) {
@@ -1553,13 +1555,26 @@ bool combine_all(const std::vector<fs::path>& models, const SplitOptions& option
             current = current && fs::exists(source_manifest) && fs::last_write_time(out) > fs::last_write_time(file) &&
                       fs::last_write_time(manifest) >= fs::last_write_time(source_manifest);
         }
-        if (current) continue;
-        std::string summary;
-        if (!combine_files(files, out, summary, corrected)) {
-            ok = false;
-            continue;
+        if (!current) {
+            std::string summary;
+            if (!combine_files(files, out, summary, corrected)) {
+                ok = false;
+                continue;
+            }
+            std::cout << "combined " << out.filename().string() << ": " << summary << "\n" << std::flush;
         }
-        std::cout << "combined " << out.filename().string() << ": " << summary << "\n" << std::flush;
+        // Remove the previous default output only after its replacement is safely written.
+        if (folder != output_folders.end()) for (const fs::path& part : files) {
+            const auto old = fs::path(options.out_dir) / FOLDERS[FEDERATION] / part.parent_path().filename() / out.filename();
+            std::error_code ec;
+            if (!fs::exists(old) || fs::equivalent(old, out, ec) || ec) continue;
+            if (fs::remove(old, ec)) {
+                auto old_manifest = old;
+                old_manifest.replace_extension(".manifest.csv");
+                fs::remove(old_manifest, ec);
+                std::cout << "removed previous combined output " << old.string() << "\n";
+            }
+        }
     }
     return ok;
 }
@@ -1603,6 +1618,17 @@ int split(const SplitOptions& supplied) {
 
     std::vector<fs::path> models = models_in(options.inputs);
     if (!options.combine_path.empty()) {
+        // The register can fall behind the input folders, as when they're synced: what it has that isn't there is
+        // reported, and what's there that it hasn't got is added to it
+        std::set<std::string> disciplines;
+        for (const std::string& input : options.inputs) {
+            fs::path path = fs::absolute(input);
+            if (!path.has_filename()) path = path.parent_path();  // a folder given with a slash at its end
+            std::string discipline = (fs::is_directory(path) ? path.filename() : path.parent_path().filename()).string();
+            std::transform(discipline.begin(), discipline.end(), discipline.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            disciplines.insert(discipline);
+        }
+        check_register(options.combine_path, models, disciplines);
         // A model the register marks SKIP isn't worked on, so a discipline can be run for only some of its models
         const auto skipped = combine_skipped(options.combine_path);
         const auto before = models.size();

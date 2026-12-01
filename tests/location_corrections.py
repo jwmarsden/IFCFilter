@@ -53,6 +53,13 @@ with tempfile.TemporaryDirectory() as tmp:
  with corrections.open('a') as f: f.write('0Jm4wmcl10lPX6wYa53Xrr,A-B001,,test.ifc,someone,2026-11-17T11:00:00,Approved\n')
  assert '1 of 1 models to do' in run().stdout
  assert locations()['0Jm4wmcl10lPX6wYa53Xrr']['Location']=='A-B001'
+ # An explicit clear overrides the source location; a later assignment restores it.
+ with corrections.open('a') as f: f.write('0Jm4wmcl10lPX6wYa53Xrr,__CLEAR_LOCATION__,,test.ifc,someone,2026-11-17T11:01:00,Approved\n')
+ assert '1 of 1 models to do' in run().stdout
+ assert not locations()['0Jm4wmcl10lPX6wYa53Xrr'].get('Location')
+ with corrections.open('a') as f: f.write('0Jm4wmcl10lPX6wYa53Xrr,A-B001,,test.ifc,someone,2026-11-17T11:02:00,Approved\n')
+ assert '1 of 1 models to do' in run().stdout
+ assert locations()['0Jm4wmcl10lPX6wYa53Xrr']['Location']=='A-B001'
  # Site IDs from the viewer's file beside the workbook: the last approved row wins, and an empty one takes it away
  sites=data/'site-id-corrections'/'BR';sites.mkdir(parents=True)
  (sites/'test.csv').write_text('GlobalId,Site ID,Model,Set by,Set at,Status\n'

@@ -107,7 +107,10 @@ add_executable(ifcfilter src/main.cpp src/report.cpp src/split.cpp src/merge.cpp
 add_dependencies(ifcfilter IfcOpenShell::parse_schema_ifc2x3 IfcOpenShell::parse_schema_ifc4 IfcOpenShell::parse_schema_ifc4x3_add2)
 target_compile_definitions(ifcfilter PRIVATE BOOST_OPTIONAL_USE_OLD_DEFINITION_OF_NONE IFCFILTER_VERSION="${PROJECT_VERSION}")
 if(MSVC)
-    target_compile_options(ifcfilter PRIVATE /W4 /bigobj /utf-8)
+    # C4251 is IfcOpenShell's headers exporting classes with standard library members: it's
+    # hundreds of lines a build that say nothing about this code, so they'd hide its own warnings
+    target_compile_options(ifcfilter PRIVATE /W4 /bigobj /utf-8 /wd4251)
+    target_compile_definitions(ifcfilter PRIVATE _CRT_SECURE_NO_WARNINGS)  # getenv is fine here
 else()
     target_compile_options(ifcfilter PRIVATE -Wall -Wextra)
 endif()

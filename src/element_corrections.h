@@ -8,7 +8,7 @@
 namespace ifcfilter {
 class SpfFile;
 // site and type from the site ID corrections; location from the location corrections
-struct ElementCorrection { std::string site, type; double transparency = -1; std::string location; };  // -1: drawn as it is
+struct ElementCorrection { std::string site, type; double transparency = -1; std::string location; bool location_cleared = false; };  // -1: drawn as it is
 using ElementCorrections = std::unordered_map<uint32_t, ElementCorrection>;
 
 // A per-model workbook in site-id-corrections/DISCIPLINE/MODEL.xlsx. An optional Transparency column, from 0
@@ -18,7 +18,7 @@ ElementCorrections load_element_corrections(const std::filesystem::path& path, c
 
 // A per-model file in location-corrections/DISCIPLINE/MODEL.csv, which IFCViewer's Edit dialog adds rows to:
 // GlobalId, Location, Description, Model, Set by, Set at, Status. The last Approved row for an element wins, and
-// one with no Location takes its correction away. The location goes in the IFCFilter set's Location, ahead of
+// one with no Location takes its correction away; __CLEAR_LOCATION__ explicitly clears it. The location goes in the IFCFilter set's Location, ahead of
 // the site lookup's and the model's own.
 std::filesystem::path location_correction_path(const std::filesystem::path& input, const std::string& schema_path);
 void load_location_corrections(const std::filesystem::path& path, const std::filesystem::path& input, const SpfFile& spf, ElementCorrections& corrections);

@@ -862,7 +862,7 @@ std::pair<size_t, std::string> contents_of(const fs::path& path) {
     return {elements, text};
 }
 
-constexpr const char* REGISTER_HEADER = "combined,model,discipline,zone,mb,elements,contents,name";  // name: what the model is, such as its bridge, for people
+constexpr const char* REGISTER_HEADER = "combined,model,discipline,zone,mb,elements,contents,name,output_folder";  // name: what the model is, such as its bridge, for people
 
 // Reads the register, adds what's given that it doesn't have, and writes it again. Returns what to combine,
 // by name; empty, with written true, if it didn't exist and has just been made.
@@ -888,7 +888,7 @@ std::map<std::string, std::vector<fs::path>> from_register(const CombineOptions&
                 return i != at.end() && i->second < fields.size() ? fields[i->second] : std::string();
             };
             Row row;
-            for (const char* column : {"combined", "model", "discipline", "zone", "mb", "elements", "contents", "name"}) row.fields.push_back(get(column));
+            for (const char* column : {"combined", "model", "discipline", "zone", "mb", "elements", "contents", "name", "output_folder"}) row.fields.push_back(get(column));
             if (row.fields[1].empty()) continue;
             row_of[row.fields[1]] = rows.size();
             rows.push_back(std::move(row));
@@ -907,7 +907,7 @@ std::map<std::string, std::vector<fs::path>> from_register(const CombineOptions&
         Row row;
         row.fields = {"", model, fs::absolute(path).parent_path().filename().string(),
                       options.name_part >= 1 && parts.size() >= static_cast<size_t>(options.name_part) ? parts[static_cast<size_t>(options.name_part - 1)] : "", mb,
-                      std::to_string(elements), contents, ""};
+                      std::to_string(elements), contents, "", ""};
         row_of[model] = rows.size();
         rows.push_back(std::move(row));
         ++added;
@@ -1007,6 +1007,28 @@ bool is_skip(std::string combined) {
     return combined == "SKIP";
 }
 
+std::map<std::string, std::string> combine_output_folders(const std::string& register_path) {
+    std::map<std::string, std::string> result;
+    std::ifstream in(register_path, std::ios::binary);
+    if (!in) throw std::runtime_error(register_path + ": can't be read");
+    if (in.peek() == 0xEF) in.ignore(3);
+    std::vector<std::string> fields;
+    read_row(in, fields);
+    std::map<std::string, size_t> at;
+    for (size_t i = 0; i < fields.size(); ++i) at[fields[i]] = i;
+    if (!at.count("combined") || !at.count("output_folder")) return result;
+    while (read_row(in, fields)) {
+        const size_t c = at["combined"], f = at["output_folder"];
+        if (c >= fields.size() || f >= fields.size() || fields[c].empty() || fields[f].empty() || is_skip(fields[c])) continue;
+        const auto& folder = fields[f];
+        if (!std::all_of(folder.begin(), folder.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '_' || ch == '-'; }))
+            throw std::runtime_error(register_path + ": invalid output_folder for " + fields[c] + ": " + folder);
+        const auto [it, inserted] = result.emplace(fields[c], folder);
+        if (!inserted && it->second != folder) throw std::runtime_error(register_path + ": conflicting output_folder values for " + fields[c]);
+    }
+    return result;
+}
+
 std::map<std::string, std::string> combine_groups(const std::string& register_path) {
     std::map<std::string, std::string> out;
     std::ifstream in(register_path, std::ios::binary);
@@ -1043,6 +1065,89 @@ std::set<std::string> combine_skipped(const std::string& register_path) {
         }
     }
     return out;
+}
+
+size_t check_register(const std::string& register_path, const std::vector<fs::path>& models, const std::set<std::string>& disciplines) {
+    const auto lower = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    };
+    const auto upper = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        return s;
+    };
+    std::string text;
+    {
+        std::ifstream in(register_path, std::ios::binary);
+        if (!in) throw std::runtime_error(register_path + ": can't be read");
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    std::istringstream in(text);
+    if (in.peek() == 0xEF) in.ignore(3);  // Excel's byte order mark
+    std::vector<std::string> header, fields;
+    read_row(in, header);
+    std::map<std::string, size_t> at;
+    for (size_t i = 0; i < header.size(); ++i) at[header[i]] = i;
+    if (!at.count("combined") || !at.count("model")) throw std::runtime_error(register_path + ": needs combined and model columns");
+    const auto get = [&](const char* column) {
+        const auto i = at.find(column);
+        return i != at.end() && i->second < fields.size() ? fields[i->second] : std::string();
+    };
+    std::set<std::string> listed;
+    std::map<std::string, fs::path> found;
+    for (const fs::path& model : models) found.emplace(lower(model.stem().string()), model);
+    std::vector<std::string> gone;
+    while (read_row(in, fields)) {
+        const std::string model = get("model");
+        if (model.empty()) continue;
+        listed.insert(lower(model));
+        // Only the disciplines being run, as the others' models weren't looked for
+        if (found.count(lower(model)) || !disciplines.count(upper(get("discipline")))) continue;
+        const std::string combined = get("combined");
+        gone.push_back(model + " (" + get("discipline") + (combined.empty() ? "" : is_skip(combined) ? ", SKIP" : ", to go in " + combined) + ")");
+    }
+    const std::string name = fs::path(register_path).filename().string();
+    if (!gone.empty()) {
+        std::cerr << "warning: " << gone.size() << (gone.size() == 1 ? " model" : " models") << " in " << name << " aren't in the input folders:\n";
+        for (const std::string& model : gone) std::cerr << "  " << model << "\n";
+    }
+
+    std::vector<fs::path> added;
+    for (const auto& [model, path] : found) {
+        if (!listed.count(model)) added.push_back(path);
+    }
+    if (added.empty()) return 0;
+    // Added at the end, so what's there, its order and any other columns, stays as it is
+    std::string rows;
+    for (const fs::path& path : added) {
+        char mb[32];
+        std::error_code error;
+        const auto size = fs::file_size(path, error);
+        std::snprintf(mb, sizeof mb, "%.1f", error ? 0.0 : static_cast<double>(size) / (1 << 20));
+        const auto parts = parts_of(path.stem().string());
+        const std::map<std::string, std::string> row = {{"model", path.stem().string()},
+                                                        {"discipline", fs::absolute(path).parent_path().filename().string()},
+                                                        {"zone", parts.size() >= 3 ? parts[2] : ""},
+                                                        {"mb", error ? "" : mb}};
+        for (size_t i = 0; i < header.size(); ++i) {
+            const auto value = row.find(header[i]);
+            rows += (i ? "," : "") + csv_field(value == row.end() ? "" : value->second);
+        }
+        rows += "\r\n";
+    }
+    {
+        std::ofstream out(register_path, std::ios::binary | std::ios::app);
+        if (!text.empty() && text.back() != '\n') out << "\r\n";
+        out << rows;
+        out.flush();
+        if (!out) {
+            std::cerr << "warning: " << added.size() << " new models couldn't be added to " << name << ", as it can't be written (is it open in Excel?)\n";
+            return 0;
+        }
+    }
+    std::cout << added.size() << (added.size() == 1 ? " model" : " models") << " not in " << name << " added to it, with nothing in their combined column:\n";
+    for (const fs::path& path : added) std::cout << "  " << path.stem().string() << "\n";
+    return added.size();
 }
 
 bool combine_files(const std::vector<fs::path>& paths, const fs::path& out_path, std::string& summary, const std::map<fs::path, std::set<std::string>>& corrected) {

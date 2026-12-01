@@ -12,20 +12,27 @@ param(
     [int]$Jobs = [int]$env:IFCFILTER_CACHE_JOBS  # how many at once; 0 or unset for as many as there are processors
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'archive-cache.ps1')
 $excluded = @('SW', 'TW')
 $disciplines = @()
-if ([string]::IsNullOrWhiteSpace($Selection)) {
+$allDisciplines = [string]::IsNullOrWhiteSpace($Selection)
+if ($allDisciplines) {
     $disciplines = @(Get-ChildItem -LiteralPath $Source -Directory | Where-Object { $_.Name -notin $excluded } | Sort-Object Name | ForEach-Object { $_.Name })
 } else {
     $disciplines = @($Selection -split '\s+' | Where-Object { $_ } | Select-Object -Unique)
 }
 $models = [System.Collections.Generic.List[object]]::new()
+$processedDisciplines = [System.Collections.Generic.List[string]]::new()
 foreach ($discipline in $disciplines) {
     if ($discipline -notmatch '^[A-Za-z0-9]+$' -or $discipline -in $excluded) { throw "Invalid or excluded discipline: $discipline" }
     $sourcePath = Join-Path $Source $discipline
     $inputPath = Join-Path $InputDir $discipline
     if (!(Test-Path -LiteralPath $sourcePath -PathType Container)) { throw "Missing source discipline: $discipline" }
-    if (!(Test-Path -LiteralPath $inputPath -PathType Container)) { throw "No federation output for discipline: $discipline" }
+    if (!(Test-Path -LiteralPath $inputPath -PathType Container)) {
+        if ($allDisciplines) { Write-Host "Skipping ${discipline}: no federation output"; continue }
+        throw "No federation output for discipline: $discipline"
+    }
+    $processedDisciplines.Add($discipline)
     foreach ($file in @(Get-ChildItem -LiteralPath $inputPath -Filter '*.ifc' -File | Sort-Object Name)) {
         $models.Add([pscustomobject]@{ File=$file; Discipline=$discipline; State='Waiting'; Started=$null; Estimate=[long]($file.Length * 6); Target=$null; Out=$null; Err=$null; Process=$null; Seconds=0.0; ExitCode=$null; OutputBytes=0; Message='' })
     }
@@ -96,12 +103,13 @@ function Write-ProgressPage {
 [System.IO.File]::WriteAllText($log, "Cache regeneration started $($runStart.ToString('s')), up to $Jobs at once in $([math]::Round($budget/1GB)) GB of memory`n", $utf8)
 # A cache whose federation file is gone, such as a model's once it's combined with others and written to parts,
 # would be opened beside the combined file's cache, with the same elements as they were, so it's removed
-foreach ($discipline in $disciplines) {
+foreach ($discipline in $processedDisciplines) {
     $cacheDir = Join-Path $Output $discipline
     if (!(Test-Path -LiteralPath $cacheDir -PathType Container)) { continue }
     foreach ($cache in @(Get-ChildItem -LiteralPath $cacheDir -Filter '*.ifcc' -File)) {
         # NAME.federate.ifcc is made from NAME.federate.ifc
         if (Test-Path -LiteralPath (Join-Path (Join-Path $InputDir $discipline) ($cache.BaseName + '.ifc'))) { continue }
+        Save-CacheHistory $cache.FullName $Output $discipline
         Remove-Item -LiteralPath $cache.FullName
         [System.IO.File]::AppendAllText($log, "Removed $($cache.FullName), as there's no $($cache.BaseName).ifc to make it from`n", $utf8)
         Write-Host "Removed $discipline\$($cache.Name): no federation file for it"
@@ -126,6 +134,7 @@ function Start-Model($model) {
     $outputDir=Join-Path $Output $model.Discipline
     New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
     $model.Target=Join-Path $outputDir ($model.File.BaseName + '.ifcc')
+    Save-CacheHistory $model.Target $Output $model.Discipline
     $model.Out=Join-Path $workDir ("$script:n.out"); $model.Err=Join-Path $workDir ("$script:n.err")
     $arguments='cache ' + (Quote $model.File.FullName) + ' --data-dir ' + (Quote $DataDir) + ' --out ' + (Quote $model.Target) + ' --rules ' + (Quote $Rules)
     $model.Process=Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -NoNewWindow -RedirectStandardOutput $model.Out -RedirectStandardError $model.Err

@@ -362,6 +362,8 @@ CompactStats compact(const std::string& path, double precision_mm) {
         std::vector<uint32_t> same_as(max_id, 0);  // written once, as this other instance
         std::vector<bool> face_gone(max_id, false);
         std::vector<uint32_t> values, sets, relationships, face_sets, triangle_sets, colour_maps;
+        // Styles, in the order they refer to each other: colours, what uses colours, surface styles, assignments
+        std::array<std::vector<uint32_t>, 4> styles;
         std::unordered_set<uint32_t> textured;  // their texture coordinates run by face, so the faces have to stay
         for (uint32_t id = 0; id < max_id; ++id) {
             if (spf.line(id).empty()) continue;
@@ -373,6 +375,10 @@ CompactStats compact(const std::string& path, double precision_mm) {
             else if (type == "IFCPOLYGONALFACESET") face_sets.push_back(id);
             else if (type == "IFCTRIANGULATEDFACESET") triangle_sets.push_back(id);
             else if (type == "IFCINDEXEDCOLOURMAP") colour_maps.push_back(id);
+            else if (type == "IFCCOLOURRGB") styles[0].push_back(id);
+            else if (type == "IFCSURFACESTYLERENDERING" || type == "IFCSURFACESTYLESHADING") styles[1].push_back(id);
+            else if (type == "IFCSURFACESTYLE") styles[2].push_back(id);
+            else if (type == "IFCPRESENTATIONSTYLEASSIGNMENT") styles[3].push_back(id);
             else if (type == "IFCINDEXEDPOLYGONALTEXTUREMAP" || type == "IFCINDEXEDTRIANGLETEXTUREMAP") {
                 const auto attributes = attributes_of(spf.line(id));
                 if (attributes.size() > 1) {
@@ -400,6 +406,43 @@ CompactStats compact(const std::string& path, double precision_mm) {
             if (!added) same_as[id] = at->second;
         }
         const auto canonical = [&](uint32_t id) { return id < max_id && same_as[id] ? same_as[id] : id; };
+
+        // Colours and styles that say the same thing are written once: models can give every shape its own copy
+        // of its colour. A style is the same as another if its text is, once what it refers to is the one kept.
+        // Styled items aren't, as each is on its own shape.
+        {
+            std::unordered_map<std::string, uint32_t> first_style;
+            std::string key;
+            for (const auto& level : styles) {
+                first_style.clear();
+                first_style.reserve(level.size() / 4);
+                for (const uint32_t id : level) {
+                    const auto line = spf.line(id);
+                    key.clear();
+                    key.append(spf.type(id));
+                    bool in_string = false;
+                    for (size_t i = line.find('='); i < line.size(); ++i) {
+                        const char c = line[i];
+                        if (c == '\'') in_string = !in_string;
+                        if (c != '#' || in_string) {
+                            key += c;
+                            continue;
+                        }
+                        uint32_t target = 0;
+                        size_t j = i + 1;
+                        for (; j < line.size() && std::isdigit(static_cast<unsigned char>(line[j])); ++j) target = target * 10 + static_cast<uint32_t>(line[j] - '0');
+                        key += '#';
+                        key += std::to_string(canonical(target));
+                        i = j - 1;
+                    }
+                    const auto [at, added] = first_style.emplace(key, id);
+                    if (!added) {
+                        same_as[id] = at->second;
+                        ++stats.styles_shared;
+                    }
+                }
+            }
+        }
 
         // The same name and values, under the same owner, are the same set. Its GUID is the first one's.
         std::unordered_map<std::string, uint32_t> first_set;
