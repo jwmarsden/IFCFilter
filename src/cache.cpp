@@ -1481,7 +1481,21 @@ class Builder {
         const auto pn = attributes.size() > 4 && attributes[4] != "$" ? indices_in(attributes[4]) : std::vector<uint32_t>{};
         const auto indices = indices_in(attributes[3]);
         const auto colours = colour_maps_.find(item);
+        // A TIN's Flags, one a triangle: -1 is a void, such as the triangles 12d nulls for being too long or thin
+        // across the gaps between surveyed patches, which drawn would cover kilometres
+        std::vector<long> flags;
+        if (attributes.size() > 5 && attributes[5] != "$" && spf_->type(item) == "IFCTRIANGULATEDIRREGULARNETWORK") {
+            const std::string text(attributes[5]);
+            for (const char* p = text.c_str(); *p;) {
+                char* end = nullptr;
+                const long value = std::strtol(p, &end, 10);
+                if (end == p) { ++p; continue; }
+                flags.push_back(value);
+                p = end;
+            }
+        }
         for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+            if (t / 3 < flags.size() && flags[t / 3] < 0) continue;
             uint32_t v[3];
             bool ok = true;
             for (int k = 0; k < 3; ++k) {
@@ -2155,6 +2169,20 @@ class Builder {
             if (element.has_parent && element.parent < children.size()) children[element.parent].push_back(i);
             else if (!element.has_parent) roots.push_back(i);
         }
+        // What has none of its own or its parents', such as a survey's surface from 12d with no project set, has
+        // the zone and discipline its file's name gives, the third and fourth parts (PRJ-ORG-ZONE-DISC-...), so the
+        // viewer's zone and discipline filters don't leave it out. From several files, only what they all agree on.
+        Fields named;
+        for (size_t i = 0; i < source_names_.size(); ++i) {
+            std::vector<std::string> parts;
+            std::stringstream in(source_names_[i].substr(0, source_names_[i].find('.')));
+            for (std::string part; std::getline(in, part, '-');) parts.push_back(part);
+            const std::optional<std::string> zone = parts.size() >= 4 ? std::optional<std::string>(parts[2]) : std::nullopt;
+            const std::optional<std::string> discipline = parts.size() >= 4 ? std::optional<std::string>(parts[3]) : std::nullopt;
+            if (i == 0) named = {zone, discipline};
+            if (named.first != zone) named.first.reset();
+            if (named.second != discipline) named.second.reset();
+        }
         struct Entry {uint32_t id; Fields inherited;};
         std::vector<Entry> stack;
         for (const auto id:roots) stack.push_back({id,{}});
@@ -2164,6 +2192,8 @@ class Builder {
             auto fields=own[current.id];
             if (!fields.first) fields.first=current.inherited.first;
             if (!fields.second) fields.second=current.inherited.second;
+            if (!fields.first) fields.first=named.first;
+            if (!fields.second) fields.second=named.second;
             insert.integer(1,current.id);
             if(fields.first) insert.text(2,*fields.first); else insert.null(2);
             if(fields.second) insert.text(3,*fields.second); else insert.null(3);

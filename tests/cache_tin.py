@@ -35,4 +35,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert run.returncode == 0, run.stdout + run.stderr
     assert "4 triangles" in run.stdout, run.stdout
     assert "drawn as their box" not in run.stdout, run.stdout
-print("A TIN is cached as its triangles")
+    # A triangle flagged -1 is a void, as 12d's null triangles are, and isn't drawn
+    voided = root / "voided.ifc"
+    voided.write_text(MODEL.replace("(0,0,0,0)", "(0,-1,0,0)"))
+    run = subprocess.run([str(exe), "cache", str(voided), "--out", str(root / "voided.ifcc")], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "3 triangles" in run.stdout, run.stdout
+print("A TIN is cached as its triangles, but for those flagged as voids")
