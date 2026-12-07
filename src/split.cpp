@@ -79,6 +79,7 @@ struct Rules {
     std::vector<PropertyRule> by_property;  // for models where the family doesn't say what a thing is
     std::vector<ForwardRule> forward;       // assemblies moved forward, such as sign faces off their posts
     std::vector<PropertyRule> small_parts;  // assemblies whose small parts are hidden, such as a sign's badly exported text
+    std::vector<PropertyRule> stray_parts;  // assemblies whose parts far from the rest are hidden, such as a sign's letters thrown off the map
     double cull_at_origin = 0;              // metres: a body this close to the world's 0,0, in a model that's mostly far from it, is left out
     // except DISC[,DISC] RULE: a rule for every discipline but those, in upper case, added by for_discipline
     std::vector<std::pair<std::vector<std::string>, std::string>> excepted;
@@ -167,11 +168,12 @@ struct Rules {
                 rules.forward.push_back({family.substr(0, dot), family.substr(dot + 1, equals - dot - 1), trimmed(family.substr(equals + 1, last - equals - 1)),
                                          std::stod(family.substr(last + 1))});
             }
-            else if (action == "hidden-small-parts-if") {
+            else if (action == "hidden-small-parts-if" || action == "hidden-stray-parts-if") {
                 const auto dot = family.find('.');
                 const auto equals = family.find('=');
                 if (dot == std::string::npos || equals == std::string::npos || equals < dot) throw std::runtime_error(from + ": " + action + " needs SET.PROPERTY=VALUE: " + family);
-                rules.small_parts.push_back({family.substr(0, dot), family.substr(dot + 1, equals - dot - 1), trimmed(family.substr(equals + 1)), HIDDEN});
+                (action == "hidden-small-parts-if" ? rules.small_parts : rules.stray_parts)
+                    .push_back({family.substr(0, dot), family.substr(dot + 1, equals - dot - 1), trimmed(family.substr(equals + 1)), HIDDEN});
             }
             else if (action == "keep-if" || action == "hidden-if" || action == "hidden-tree-if" || action == "envelope-if" || action == "skip-if") {
                 const auto equals = family.find('=');
@@ -224,6 +226,7 @@ class Model {
     std::vector<bool> is_root;
     std::unordered_map<uint32_t, std::string> renamed;  // roots whose GUID isn't unique, and what they have instead
     uint64_t small_parts = 0, small_part_assemblies = 0;  // hidden by hidden-small-parts-if, and the assemblies they're of
+    uint64_t stray_parts = 0, stray_part_assemblies = 0;  // hidden by hidden-stray-parts-if, and the assemblies they're of
 
     // A root's GUID in an output. What's in one output only is the thing itself, and keeps its GUID.
     // What's in several keeps it in the federation file, and elsewhere has one made from it.
@@ -409,24 +412,31 @@ void classify(ifcopenshell::file& file, const SpfFile& spf, const Rules& rules, 
         }
     }
 
-    // An assembly a rule picks out keeps its big parts, such as a sign's plate, border and symbols, and its parts
-    // under a quarter of its size, such as the letters of text exported as broken meshes, are hidden
-    if (!rules.small_parts.empty()) {
-        std::unordered_set<uint32_t> picked;
-        for (const auto& i : all_of(file, "IfcRelDefinesByProperties")) {
-            const auto relationship = i.as<express::entity>();
-            const auto set = link(relationship, "RelatingPropertyDefinition");
-            if (!set || !set.declaration().is("IfcPropertySet")) continue;
-            const std::string name = text(set, "Name");
-            for (const PropertyRule& rule : rules.small_parts) {
-                if (rule.set != name) continue;
-                for (const auto& p : links(set, "HasProperties")) {
-                    const auto property = p.as<express::entity>();
-                    if (text(property, "Name") != rule.property || trimmed(nominal_text(property)) != rule.value) continue;
-                    for (const auto& object : links(relationship, "RelatedObjects")) picked.insert(object.id());
+    // An assembly a small-parts rule picks out keeps its big parts, such as a sign's plate, border and symbols, and
+    // its parts under a quarter of its size are hidden. One a stray-parts rule picks out keeps all but its parts
+    // further from its biggest than that is big, such as a sign's letters an exporter threw thousands of kilometres
+    // off; its letters, symbols and their details, near the plate, stay
+    if (!rules.small_parts.empty() || !rules.stray_parts.empty()) {
+        const auto pick = [&](const std::vector<PropertyRule>& rules_of) {
+            std::unordered_set<uint32_t> picked;
+            if (rules_of.empty()) return picked;
+            for (const auto& i : all_of(file, "IfcRelDefinesByProperties")) {
+                const auto relationship = i.as<express::entity>();
+                const auto set = link(relationship, "RelatingPropertyDefinition");
+                if (!set || !set.declaration().is("IfcPropertySet")) continue;
+                const std::string name = text(set, "Name");
+                for (const PropertyRule& rule : rules_of) {
+                    if (rule.set != name) continue;
+                    for (const auto& p : links(set, "HasProperties")) {
+                        const auto property = p.as<express::entity>();
+                        if (text(property, "Name") != rule.property || trimmed(nominal_text(property)) != rule.value) continue;
+                        for (const auto& object : links(relationship, "RelatedObjects")) picked.insert(object.id());
+                    }
                 }
             }
-        }
+            return picked;
+        };
+        const auto small = pick(rules.small_parts), stray = pick(rules.stray_parts);
         Extents extents(spf);
         const auto size_of = [](const Box& box) {
             double size = 0;
@@ -436,25 +446,41 @@ void classify(ifcopenshell::file& file, const SpfFile& spf, const Rules& rules, 
         for (const auto& i : all_of(file, "IfcRelAggregates")) {
             const auto relationship = i.as<express::entity>();
             const auto whole = link(relationship, "RelatingObject");
-            if (!whole || !picked.count(whole.id())) continue;
-            std::vector<std::pair<uint32_t, double>> parts;
+            if (!whole) continue;
+            const bool by_size = small.count(whole.id()), by_place = stray.count(whole.id());
+            if (!by_size && !by_place) continue;
+            struct Part {
+                uint32_t id;
+                Box box;
+                double size;
+            };
+            std::vector<Part> parts;
             Box all;
             for (const auto& p : links(relationship, "RelatedObjects")) {
                 const auto box = extents.product(p.id());
                 if (!box || box->empty()) continue;
                 all.add(*box);
-                parts.emplace_back(p.id(), size_of(*box));
+                parts.push_back({p.id(), *box, size_of(*box)});
             }
             if (all.empty()) continue;
             const double whole_size = size_of(all);
-            uint64_t hidden = 0;
-            for (const auto& [part, size] : parts) {
-                if (size >= whole_size / 4 || by_property.count(part)) continue;
-                by_property[part] = HIDDEN;
-                ++hidden;
+            const Part& biggest = *std::max_element(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.size < b.size; });
+            uint64_t hidden_small = 0, hidden_stray = 0;
+            for (const Part& part : parts) {
+                if (by_property.count(part.id)) continue;
+                if (by_place && gap_between(part.box, biggest.box) > biggest.size) {
+                    by_property[part.id] = HIDDEN;
+                    ++hidden_stray;
+                }
+                else if (by_size && part.size < whole_size / 4) {
+                    by_property[part.id] = HIDDEN;
+                    ++hidden_small;
+                }
             }
-            model.small_parts += hidden;
-            if (hidden) ++model.small_part_assemblies;
+            model.small_parts += hidden_small;
+            if (hidden_small) ++model.small_part_assemblies;
+            model.stray_parts += hidden_stray;
+            if (hidden_stray) ++model.stray_part_assemblies;
         }
     }
 
@@ -1286,6 +1312,7 @@ int split_model(const fs::path& input, const SplitOptions& options, const Rules&
     }
     if (forward.faces || forward.unsure) std::cout << "  " << forward.faces << " assemblies moved forward by forward-if, " << forward.unsure << " left as which way is forward couldn't be told\n";
     if (model.small_parts) std::cout << "  " << model.small_parts << " small parts of " << model.small_part_assemblies << " assemblies hidden by hidden-small-parts-if\n";
+    if (model.stray_parts) std::cout << "  " << model.stray_parts << " stray parts of " << model.stray_part_assemblies << " assemblies hidden by hidden-stray-parts-if\n";
     if (!model.renamed.empty()) std::cout << "  " << model.renamed.size() << " GUIDs changed, as they weren't unique\n";
     if (source != input) {
         std::cout << "  written as IFC4: " << upgrade.lengthened << " instances given the attributes IFC4 added, " << upgrade.ports << " port relationships now nesting, "

@@ -1,6 +1,6 @@
 """Build an editable, one-row-per-site register from existing IFCViewer caches.
 
-Usage: python scripts/site-register.py C:/Apps/IFCViewer data/site-register.xlsx
+Usage: python scripts/site-register.py C:/Apps/IFCViewer/Caches data/site-register.xlsx
 Conflicting values are blank; GUIDs and files are listed to show sites spanning models.
 This is a report generator, not yet an override mechanism.
 """

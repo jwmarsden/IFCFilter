@@ -47,8 +47,8 @@ hidden-tree-if Corridor Data.Element_Description=Shared Cell: Footing Type 3
 keep-if Corridor Data.Feature_Definition=Pavement Type FP2-Layer1
 hidden-if Corridor_Mesh_ID.Asset_Identifier_Label=Subbase
 envelope-if Corridor_Mesh_ID.Asset_Identifier_Label=Vehicle Envelope
-# An assembly with this property keeps its big parts; those under a quarter of its size go in the hidden file
-hidden-small-parts-if Corridor Data.IsSignFace=Yes
+# An assembly with this property keeps all but its parts far off from the rest, which go in the hidden file
+hidden-stray-parts-if Corridor Data.IsSignFace=Yes
 # An assembly with this property moves forward by this many millimetres, off its post
 forward-if Corridor Data.IsSignFace=Yes 25
 # A body within this many metres of the world's 0,0 is left out, when nearly all the model is far from it:

@@ -32,10 +32,15 @@ with tempfile.TemporaryDirectory() as temp:
     assert not (root/'output/RW/gone.federate.ifcc').exists(),'a cache with no federation file should go'
     assert (root/'output/SW/gone.federate.ifcc').exists(),'a discipline the run does not do is left alone'
     assert (root/'output/SU/gone.federate.ifcc').exists(),'a missing federation folder must not trigger cache cleanup'
+    # the removed cache is archived beside the caches' folder, not in it, where the viewer would open it
+    assert (root/'Archive/RW/gone.federate.ifcc/recent.ifcc').read_text()=='old'
+    assert not list((root/'output').rglob('recent.ifcc')) and not (root/'output/archive').exists()
     logs=list((root/'progress/cache-logs').glob('*.log'));assert len(logs)==1
     assert 'no DATA section' in logs[0].read_text(encoding='utf8')
     result=subprocess.run(cmd+['-Selection','SW'],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     assert result.returncode!=0 and 'excluded discipline' in result.stdout,result.stdout
     result=subprocess.run(cmd+['-Selection','SU'],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     assert result.returncode!=0 and 'No federation output for discipline: SU' in result.stdout,result.stdout
+    result=subprocess.run(cmd+['-Archive',str(root/'output/archive')],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    assert result.returncode!=0 and "can't be inside the caches' folder" in result.stdout,result.stdout
 print('Cache progress reports success and failure, continues processing and excludes SW')

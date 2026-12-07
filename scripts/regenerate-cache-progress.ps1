@@ -4,20 +4,30 @@ param(
     [Parameter(Mandatory=$true)][string]$Exe,
     [Parameter(Mandatory=$true)][string]$Rules,
     [Parameter(Mandatory=$true)][string]$Source,
+    [string]$OtherSource,  # models kept apart from Source, such as C:\Apps\IFCOther; its disciplines count too
     [Parameter(Mandatory=$true)][string]$InputDir,
     [Parameter(Mandatory=$true)][string]$Output,
     [Parameter(Mandatory=$true)][string]$DataDir,
     [Parameter(Mandatory=$true)][string]$ProgressDir,
+    [string]$Archive,  # the caches they replace; unless given, Archive beside -Output (in its parent), never inside it
     [string]$Selection = $env:IFCFILTER_CACHE_SELECTION,
     [int]$Jobs = [int]$env:IFCFILTER_CACHE_JOBS  # how many at once; 0 or unset for as many as there are processors
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'archive-cache.ps1')
+if ([string]::IsNullOrWhiteSpace($Archive)) { $Archive = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($Output))) 'Archive' }
+# the viewer opens every .ifcc under a folder, so the archive can't be in the caches' folder
+$outputPrefix = [IO.Path]::GetFullPath($Output).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+$archivePrefix = [IO.Path]::GetFullPath($Archive).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+if ($archivePrefix.StartsWith($outputPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The archive ($Archive) can't be inside the caches' folder ($Output): the viewer would open its copies too"
+}
 $excluded = @('SW', 'TW')
 $disciplines = @()
 $allDisciplines = [string]::IsNullOrWhiteSpace($Selection)
 if ($allDisciplines) {
-    $disciplines = @(Get-ChildItem -LiteralPath $Source -Directory | Where-Object { $_.Name -notin $excluded } | Sort-Object Name | ForEach-Object { $_.Name })
+    $roots = @($Source) + @($OtherSource | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
+    $disciplines = @($roots | ForEach-Object { Get-ChildItem -LiteralPath $_ -Directory } | Where-Object { $_.Name -notin $excluded } | ForEach-Object { $_.Name.ToUpperInvariant() } | Sort-Object -Unique)
 } else {
     $disciplines = @($Selection -split '\s+' | Where-Object { $_ } | Select-Object -Unique)
 }
@@ -27,7 +37,8 @@ foreach ($discipline in $disciplines) {
     if ($discipline -notmatch '^[A-Za-z0-9]+$' -or $discipline -in $excluded) { throw "Invalid or excluded discipline: $discipline" }
     $sourcePath = Join-Path $Source $discipline
     $inputPath = Join-Path $InputDir $discipline
-    if (!(Test-Path -LiteralPath $sourcePath -PathType Container)) { throw "Missing source discipline: $discipline" }
+    $otherPath = if ($OtherSource) { Join-Path $OtherSource $discipline } else { $null }
+    if (!(Test-Path -LiteralPath $sourcePath -PathType Container) -and !($otherPath -and (Test-Path -LiteralPath $otherPath -PathType Container))) { throw "Missing source discipline: $discipline" }
     if (!(Test-Path -LiteralPath $inputPath -PathType Container)) {
         if ($allDisciplines) { Write-Host "Skipping ${discipline}: no federation output"; continue }
         throw "No federation output for discipline: $discipline"
@@ -109,7 +120,7 @@ foreach ($discipline in $processedDisciplines) {
     foreach ($cache in @(Get-ChildItem -LiteralPath $cacheDir -Filter '*.ifcc' -File)) {
         # NAME.federate.ifcc is made from NAME.federate.ifc
         if (Test-Path -LiteralPath (Join-Path (Join-Path $InputDir $discipline) ($cache.BaseName + '.ifc'))) { continue }
-        Save-CacheHistory $cache.FullName $Output $discipline
+        Save-CacheHistory $cache.FullName $Archive $discipline
         Remove-Item -LiteralPath $cache.FullName
         [System.IO.File]::AppendAllText($log, "Removed $($cache.FullName), as there's no $($cache.BaseName).ifc to make it from`n", $utf8)
         Write-Host "Removed $discipline\$($cache.Name): no federation file for it"
@@ -134,7 +145,7 @@ function Start-Model($model) {
     $outputDir=Join-Path $Output $model.Discipline
     New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
     $model.Target=Join-Path $outputDir ($model.File.BaseName + '.ifcc')
-    Save-CacheHistory $model.Target $Output $model.Discipline
+    Save-CacheHistory $model.Target $Archive $model.Discipline
     $model.Out=Join-Path $workDir ("$script:n.out"); $model.Err=Join-Path $workDir ("$script:n.err")
     $arguments='cache ' + (Quote $model.File.FullName) + ' --data-dir ' + (Quote $DataDir) + ' --out ' + (Quote $model.Target) + ' --rules ' + (Quote $Rules)
     $model.Process=Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -NoNewWindow -RedirectStandardOutput $model.Out -RedirectStandardError $model.Err
@@ -191,6 +202,16 @@ try {
     }
     Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
     $finished=$true; Write-ProgressPage
+}
+# The ground LA, RW and CV share, drawn as one surface (ground-trim.ps1), from what was just made
+if (@($processedDisciplines | Where-Object { $_ -in @('LA','RW','CV') }).Count) {
+    try { & (Join-Path $PSScriptRoot 'ground-trim.ps1') -Output $Output -Fresh @($models | Where-Object { $_.State -eq 'Done' -and $_.OutputBytes } | ForEach-Object { $_.Target }) -Log $log }
+    catch { [System.IO.File]::AppendAllText($log, "Ground not trimmed: $_`n", $utf8); Write-Warning "Ground not trimmed: $_" }
+}
+# Signs drawn as one face and one back (sign-flatten.ps1), in what was just made
+if (@($processedDisciplines | Where-Object { $_ -eq 'GD' }).Count) {
+    try { & (Join-Path $PSScriptRoot 'sign-flatten.ps1') -Caches @($models | Where-Object { $_.State -eq 'Done' -and $_.OutputBytes } | ForEach-Object { $_.Target }) -Log $log }
+    catch { [System.IO.File]::AppendAllText($log, "Signs not flattened: $_`n", $utf8); Write-Warning "Signs not flattened: $_" }
 }
 $failCount=@($models | Where-Object State -eq 'Failed').Count
 $waitCount=@($models | Where-Object State -eq 'Waiting').Count

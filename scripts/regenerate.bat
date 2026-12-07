@@ -18,16 +18,21 @@ set SOURCE=C:\Users\jwmar\Source\IFCFilter
 if not defined IFC_DATA_DIR set "IFC_DATA_DIR=%USERPROFILE%\OneDrive\Work\IFCData"
 set EXE=%SOURCE%\build\Release\ifcfilter.exe
 set INPUT=C:\Apps\IFC
+rem Models kept apart from the synced folder, such as ones a sync would take away. A discipline selected
+rem here has its folder from both run together; a model in both stops the run, as their outputs would clash.
+set OTHER=C:\Apps\IFCOther
 set OUT=%~dp0
 if "%OUT:~-1%"=="\" set OUT=%OUT:~0,-1%
 if not exist "%INPUT%\" (
     echo Input folder is missing: %INPUT%
     goto :done
 )
-set "ALL_DISCIPLINES="
-for /d %%D in ("%INPUT%\*") do if /i not "%%~nxD"=="SW" if /i not "%%~nxD"=="TW" set "ALL_DISCIPLINES=!ALL_DISCIPLINES! %%~nxD"
-if not defined ALL_DISCIPLINES (
-    echo No discipline folders found in %INPUT%.
+set "ALL_DISCIPLINES= "
+for %%R in ("%INPUT%" "%OTHER%") do if exist "%%~R\" for /d %%D in ("%%~R\*") do if /i not "%%~nxD"=="SW" if /i not "%%~nxD"=="TW" (
+    if "!ALL_DISCIPLINES: %%~nxD =!"=="!ALL_DISCIPLINES!" set "ALL_DISCIPLINES=!ALL_DISCIPLINES!%%~nxD "
+)
+if "%ALL_DISCIPLINES%"==" " (
+    echo No discipline folders found in %INPUT% or %OTHER%.
     goto :done
 )
 
@@ -64,16 +69,18 @@ for %%A in (!ARGUMENTS!) do (
     ) else if /i "%%~A"=="TW" (
         echo TW is excluded from regeneration.
         goto :done
-        ) else if exist "%INPUT%\%%A\" (
-        set FOLDERS=!FOLDERS! "%INPUT%\%%A"
+    ) else if exist "%INPUT%\%%A\" (
+        call :add_discipline %%A
+    ) else if exist "%OTHER%\%%A\" (
+        call :add_discipline %%A
     ) else (
-        echo There's no %INPUT%\%%A folder.
+        echo There's no %INPUT%\%%A or %OTHER%\%%A folder.
         goto :done
     )
 )
 if "%FOLDERS%"=="" (
     set FULL_REGENERATE=1
-    for /d %%D in ("%INPUT%\*") do if /i not "%%~nxD"=="SW" if /i not "%%~nxD"=="TW" set FOLDERS=!FOLDERS! "%%~fD"
+    for %%D in (%ALL_DISCIPLINES%) do call :add_discipline %%D
 )
 
 set MAPPING=
@@ -104,6 +111,13 @@ if %CODE%==0 (echo Done.) else (echo IFCFilter stopped with exit code %CODE%.)
 echo.
 pause
 endlocal
+goto :eof
+
+rem A discipline's folder in the input, and in IFCOther, whichever there are
+:add_discipline
+if exist "%INPUT%\%1\" set FOLDERS=%FOLDERS% "%INPUT%\%1"
+if exist "%OTHER%\%1\" set FOLDERS=%FOLDERS% "%OTHER%\%1"
+goto :eof
 
 
 

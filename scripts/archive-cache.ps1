@@ -1,9 +1,11 @@
 # Archive only files managed by this script. A recent copy is always kept; a second copy is
 # refreshed no more than once per seven days, so frequent rebuilds do not erase older context.
-function Save-CacheHistory([string]$Cache, [string]$OutputRoot, [string]$Discipline) {
+# The archive is a folder of its own (ARCHIVE\DISCIPLINE\NAME), never inside the caches' folder: the viewer
+# opens every .ifcc under a folder it's given, so archived copies there would load beside the live ones.
+function Save-CacheHistory([string]$Cache, [string]$ArchiveRoot, [string]$Discipline) {
     if (!(Test-Path -LiteralPath $Cache -PathType Leaf)) { return }
     $name = [IO.Path]::GetFileName($Cache)
-    $dir = Join-Path (Join-Path (Join-Path $OutputRoot 'archive') $Discipline) $name
+    $dir = Join-Path (Join-Path $ArchiveRoot $Discipline) $name
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     $recent = Join-Path $dir 'recent.ifcc'
     $weekly = Join-Path $dir 'weekly.ifcc'

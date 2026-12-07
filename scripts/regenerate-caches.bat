@@ -1,5 +1,6 @@
 @echo off
-rem Rebuild viewer caches from the federation IFCs in this folder.
+rem Rebuild viewer caches from the federation IFCs in this folder, into C:\Apps\IFCViewer\Caches.
+rem The caches they replace are kept in C:\Apps\IFCViewer\Archive (a recent and a weekly copy of each).
 rem   regenerate-caches.bat          ask for disciplines; Enter selects all
 rem   regenerate-caches.bat CV BR    only those disciplines
 setlocal EnableExtensions EnableDelayedExpansion
@@ -8,7 +9,8 @@ set "EXE=C:\Users\jwmar\Source\IFCFilter\build\Release\ifcfilter.exe"
 set "RULES=C:\Users\jwmar\Source\IFCFilter\rules.txt"
 set "SOURCE=C:\Apps\IFC"
 set "INPUT=%~dp0federate"
-set "OUTPUT=C:\Apps\IFCViewer"
+set "OUTPUT=C:\Apps\IFCViewer\Caches"
+set "ARCHIVE=C:\Apps\IFCViewer\Archive"
 if not exist "%EXE%" (echo IFCFilter executable is missing: %EXE% & goto :fail)
 if not exist "%RULES%" (echo Rules file is missing: %RULES% & goto :fail)
 if not exist "%SOURCE%\" (echo Source discipline folder is missing: %SOURCE% & goto :fail)
@@ -23,7 +25,7 @@ if "%~1"=="" (
     set /p "ARGUMENTS=Disciplines [all]: "
 )
 set "IFCFILTER_CACHE_SELECTION=!ARGUMENTS!"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\jwmar\Source\IFCFilter\scripts\regenerate-cache-progress.ps1" -Exe "%EXE%" -Rules "%RULES%" -Source "%SOURCE%" -InputDir "%INPUT%" -Output "%OUTPUT%" -DataDir "%IFC_DATA_DIR%" -ProgressDir "%~dp0."
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\jwmar\Source\IFCFilter\scripts\regenerate-cache-progress.ps1" -Exe "%EXE%" -Rules "%RULES%" -Source "%SOURCE%" -OtherSource "C:\Apps\IFCOther" -InputDir "%INPUT%" -Output "%OUTPUT%" -DataDir "%IFC_DATA_DIR%" -ProgressDir "%~dp0." -Archive "%ARCHIVE%"
 set "CODE=!ERRORLEVEL!"
 echo.
 pause
