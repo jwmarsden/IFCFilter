@@ -78,6 +78,7 @@ struct Rules {
     std::vector<std::string> skip_names;    // exact element names omitted from every output
     std::vector<PropertyRule> by_property;  // for models where the family doesn't say what a thing is
     std::vector<ForwardRule> forward;       // assemblies moved forward, such as sign faces off their posts
+    std::vector<ForwardRule> layer;         // assemblies whose sheets are layered apart and merged, such as sign faces
     std::vector<PropertyRule> small_parts;  // assemblies whose small parts are hidden, such as a sign's badly exported text
     std::vector<PropertyRule> stray_parts;  // assemblies whose parts far from the rest are hidden, such as a sign's letters thrown off the map
     double cull_at_origin = 0;              // metres: a body this close to the world's 0,0, in a model that's mostly far from it, is left out
@@ -157,15 +158,15 @@ struct Rules {
                 rules.skip_names.push_back(name);
             }
             else if (action == "cull-at-origin") rules.cull_at_origin = std::stod(family);
-            else if (action == "forward-if") {
+            else if (action == "forward-if" || action == "layer-if") {
                 // SET.PROPERTY=VALUE MM, the distance last
                 const auto last = family.rfind(' ');
                 const auto dot = family.find('.');
                 const auto equals = family.find('=');
                 if (dot == std::string::npos || equals == std::string::npos || equals < dot || last == std::string::npos || last < equals) {
-                    throw std::runtime_error(from + ": forward-if needs SET.PROPERTY=VALUE MM: " + family);
+                    throw std::runtime_error(from + ": " + action + " needs SET.PROPERTY=VALUE MM: " + family);
                 }
-                rules.forward.push_back({family.substr(0, dot), family.substr(dot + 1, equals - dot - 1), trimmed(family.substr(equals + 1, last - equals - 1)),
+                (action == "forward-if" ? rules.forward : rules.layer).push_back({family.substr(0, dot), family.substr(dot + 1, equals - dot - 1), trimmed(family.substr(equals + 1, last - equals - 1)),
                                          std::stod(family.substr(last + 1))});
             }
             else if (action == "hidden-small-parts-if" || action == "hidden-stray-parts-if") {
@@ -950,11 +951,11 @@ int split_model(const fs::path& input, const SplitOptions& options, const Rules&
             fs::remove(path.parent_path(), ignored);
         }
     } moved;
-    if (!rules.forward.empty()) {
+    if (!rules.forward.empty() || !rules.layer.empty()) {
         const fs::path path = fs::path(options.out_dir) / ".work" / (stem + ".forward.ifc");
         fs::create_directories(path.parent_path());
-        forward = move_forward(SpfFile(source.string()), rules.forward, path.string());
-        if (forward.faces) {
+        forward = move_forward(SpfFile(source.string()), rules.forward, rules.layer, path.string());
+        if (forward.faces || forward.layered) {
             moved.path = path;
             source = path;
         }
@@ -1081,7 +1082,7 @@ int split_model(const fs::path& input, const SplitOptions& options, const Rules&
                 if (in_output[FEDERATION][element.id] && !element.feature && !spatial && element.type != "IfcDistributionPort" && element.drive_lane.empty()) candidates.push_back(element.id);
             }
             const std::function<bool(uint32_t)> is_gone = [&](uint32_t id) { return id < gone.size() && gone[id]; };
-            merge = plan_merge(spf, candidates, is_gone, stem, options.merge_gap_m, element_corrections);
+            merge = plan_merge(spf, candidates, is_gone, stem, options.merge_gap_m, element_corrections, forward.assemblies);
             for (const auto& [element, asset] : merge.merged_into) gone[element] = true;
             for (const uint32_t level : merge.dropped) {
                 gone[level] = true;
@@ -1311,6 +1312,7 @@ int split_model(const fs::path& input, const SplitOptions& options, const Rules&
         std::cout.flags(flags);
     }
     if (forward.faces || forward.unsure) std::cout << "  " << forward.faces << " assemblies moved forward by forward-if, " << forward.unsure << " left as which way is forward couldn't be told\n";
+    if (forward.layered) std::cout << "  " << forward.layered << " assemblies' sheets layered apart by layer-if, " << forward.sheets << " sheets up to " << forward.most_layers << " steps out, " << forward.sheets_unsure << " left in the middle as they face both ways\n";
     if (model.small_parts) std::cout << "  " << model.small_parts << " small parts of " << model.small_part_assemblies << " assemblies hidden by hidden-small-parts-if\n";
     if (model.stray_parts) std::cout << "  " << model.stray_parts << " stray parts of " << model.stray_part_assemblies << " assemblies hidden by hidden-stray-parts-if\n";
     if (!model.renamed.empty()) std::cout << "  " << model.renamed.size() << " GUIDs changed, as they weren't unique\n";

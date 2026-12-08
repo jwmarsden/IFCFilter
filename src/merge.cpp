@@ -54,8 +54,9 @@ struct Member {
 
 class Planner {
   public:
-    Planner(const SpfFile& spf, const std::function<bool(uint32_t)>& gone, const std::string& stem, double gap_m, MergePlan& plan, const ElementCorrections& corrections)
-        : spf_(spf), gone_(gone), stem_(stem), plan_(plan), corrections_(corrections), emitter_(spf.max_id()), extents_(spf) {
+    Planner(const SpfFile& spf, const std::function<bool(uint32_t)>& gone, const std::string& stem, double gap_m, MergePlan& plan, const ElementCorrections& corrections,
+            const std::unordered_set<uint32_t>& site_to_parts)
+        : spf_(spf), gone_(gone), stem_(stem), plan_(plan), corrections_(corrections), site_to_parts_(site_to_parts), emitter_(spf.max_id()), extents_(spf) {
         const double unit = length_unit(spf);
         unit_ = unit;
         plan_.gap_checked = gap_m <= 0 || unit > 0;
@@ -584,8 +585,8 @@ class Planner {
         if (!site.empty() && !NOT_A_SITE.count(site)) return site;
         const auto& from = schema().site_from_assembly;
         const auto whole = whole_of_.find(element);
-        if (from.empty() || whole == whole_of_.end() || depth >= 8) return site;
-        if (!from.count("*") && !from.count(std::string(spf_.type(whole->second)))) return site;
+        if (whole == whole_of_.end() || depth >= 8) return site;
+        if (!site_to_parts_.count(whole->second) && !from.count("*") && !from.count(std::string(spf_.type(whole->second)))) return site;
         const std::string inherited = site_of(whole->second, depth + 1);
         if (inherited.empty()) return site;
         inherited_.insert(element);
@@ -918,6 +919,7 @@ class Planner {
     const std::string& stem_;
     MergePlan& plan_;
     const ElementCorrections& corrections_;
+    const std::unordered_set<uint32_t>& site_to_parts_;  // assemblies whose parts take their site ID, such as layered sign faces
     Emitter emitter_;
     Baker baker_{spf_, emitter_, gone_};
     Extents extents_;
@@ -943,9 +945,9 @@ class Planner {
 }  // namespace
 
 MergePlan plan_merge(const SpfFile& spf, const std::vector<uint32_t>& candidates, const std::function<bool(uint32_t)>& gone, const std::string& stem,
-                     double gap_m, const ElementCorrections& corrections) {
+                     double gap_m, const ElementCorrections& corrections, const std::unordered_set<uint32_t>& site_to_parts) {
     MergePlan plan;
-    Planner(spf, gone, stem, gap_m, plan, corrections).run(candidates);
+    Planner(spf, gone, stem, gap_m, plan, corrections, site_to_parts).run(candidates);
     std::sort(plan.keep.begin(), plan.keep.end());
     plan.keep.erase(std::unique(plan.keep.begin(), plan.keep.end()), plan.keep.end());
     return plan;

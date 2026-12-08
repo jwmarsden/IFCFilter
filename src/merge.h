@@ -13,6 +13,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ifcfilter {
@@ -53,8 +54,9 @@ struct MergePlan {
 };
 
 // candidates are the elements that could merge; gone says what isn't in the file being written. Parts of a site
-// are only merged if they're within gap_m of each other, through any chain of its parts; 0 doesn't check.
+// are only merged if they're within gap_m of each other, through any chain of its parts; 0 doesn't check. The parts
+// of an assembly in site_to_parts take its site ID, as site-from-assembly does for a class, so they merge into one.
 MergePlan plan_merge(const SpfFile& spf, const std::vector<uint32_t>& candidates, const std::function<bool(uint32_t)>& gone, const std::string& stem,
-                     double gap_m, const ElementCorrections& corrections = {});
+                     double gap_m, const ElementCorrections& corrections = {}, const std::unordered_set<uint32_t>& site_to_parts = {});
 
 }  // namespace ifcfilter

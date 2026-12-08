@@ -51,6 +51,9 @@ envelope-if Corridor_Mesh_ID.Asset_Identifier_Label=Vehicle Envelope
 hidden-stray-parts-if Corridor Data.IsSignFace=Yes
 # An assembly with this property moves forward by this many millimetres, off its post
 forward-if Corridor Data.IsSignFace=Yes 25
+# An assembly with this property has its flat sheets layered this many millimetres apart, out to the side each
+# faces, and its parts merged into one element
+layer-if Corridor Data.IsSignFace=Yes 1
 # A body within this many metres of the world's 0,0 is left out, when nearly all the model is far from it:
 # a dummy an exporter left there, such as an empty surface
 cull-at-origin 10

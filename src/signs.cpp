@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -46,16 +47,98 @@ std::vector<Vector> points_of(const SpfFile& spf, uint32_t item) {
     return out;
 }
 
+// A list of lists of whole numbers, such as ((1,2,3),(4,5,6)); a flat list is one list
+std::vector<std::vector<long>> lists_in(std::string_view text) {
+    std::vector<std::vector<long>> out;
+    int depth = 0;
+    const std::string copy(text);
+    const char* at = copy.c_str();
+    const bool flat = std::count(copy.begin(), copy.end(), '(') <= 1;
+    if (flat) out.emplace_back();
+    while (*at) {
+        if (*at == '(') {
+            if (++depth == 2) out.emplace_back();
+            ++at;
+        } else if (*at == ')') {
+            --depth;
+            ++at;
+        } else if ((*at >= '0' && *at <= '9') || *at == '-') {
+            char* end = nullptr;
+            const long number = std::strtol(at, &end, 10);
+            if (!out.empty()) out.back().push_back(number);
+            at = end > at ? end : at + 1;
+        } else {
+            ++at;
+        }
+    }
+    return out;
+}
+
+// Twice a loop's area, as a vector square to it, the way it's wound: Newell's
+Vector newell(const std::vector<Vector>& points, const std::vector<long>& loop) {
+    Vector sum{0, 0, 0};
+    for (size_t i = 0; i < loop.size(); ++i) {
+        const long a = loop[i], b = loop[(i + 1) % loop.size()];
+        if (a < 0 || b < 0 || static_cast<size_t>(a) >= points.size() || static_cast<size_t>(b) >= points.size()) return {0, 0, 0};
+        const Vector& p = points[a];
+        const Vector& q = points[b];
+        sum[0] += (p[1] - q[1]) * (p[2] + q[2]);
+        sum[1] += (p[2] - q[2]) * (p[0] + q[0]);
+        sum[2] += (p[0] - q[0]) * (p[1] + q[1]);
+    }
+    return sum;
+}
+
+double length(const Vector& v) { return std::sqrt(dot(v, v)); }
+
+// Which way a face set faces, as its faces are wound, and how big it is: the sum of its faces' areas as vectors,
+// and of their sizes, both twice over. world are its points, placed.
+void facing_of(const SpfFile& spf, uint32_t item, const std::vector<Vector>& world, Vector& facing, double& size) {
+    const auto type = spf.type(item);
+    const auto attributes = attributes_of(spf.line(item));
+    std::vector<long> pn;
+    const auto through = [&](std::vector<long> loop) {
+        for (long& i : loop) {
+            // Indices count from 1, and go through PnIndex if it's given
+            if (!pn.empty()) i = i >= 1 && static_cast<size_t>(i) <= pn.size() ? pn[i - 1] : 0;
+            --i;
+        }
+        return loop;
+    };
+    const auto add = [&](const std::vector<long>& loop, bool inner) {
+        const Vector area = newell(world, through(loop));
+        for (int a = 0; a < 3; ++a) facing[a] += area[a];
+        size += inner ? -length(area) : length(area);
+    };
+    if (type == "IFCTRIANGULATEDFACESET" && attributes.size() >= 4) {
+        if (attributes.size() >= 5 && attributes[4] != "$") pn = lists_in(attributes[4]).front();
+        for (const auto& triangle : lists_in(attributes[3])) add(triangle, false);
+    } else if (type == "IFCPOLYGONALFACESET" && attributes.size() >= 3) {
+        if (attributes.size() >= 4 && attributes[3] != "$") pn = lists_in(attributes[3]).front();
+        for (const uint32_t face : refs_in(attributes[2])) {
+            const auto face_attributes = attributes_of(spf.line(face));
+            if (face_attributes.empty()) continue;
+            add(lists_in(face_attributes[0]).front(), false);
+            if (face_attributes.size() >= 2 && spf.type(face) == "IFCINDEXEDPOLYGONALFACEWITHVOIDS") {
+                for (const auto& inner : lists_in(face_attributes[1])) add(inner, true);
+            }
+        }
+    }
+}
+
 }  // namespace
 
-Forward move_forward(const SpfFile& spf, const std::vector<ForwardRule>& rules, const std::string& path) {
+Forward move_forward(const SpfFile& spf, const std::vector<ForwardRule>& rules, const std::vector<ForwardRule>& layers, const std::string& path) {
     Forward forward;
-    if (rules.empty()) return forward;
+    if (rules.empty() && layers.empty()) return forward;
     const double metres = length_unit(spf);
     if (metres <= 0) return forward;
 
-    // The assemblies picked, and how far each goes
-    std::unordered_map<uint32_t, double> picked;
+    // The assemblies picked, how far each goes, and how far apart its sheets go
+    struct Pick {
+        double distance = 0, step = 0;
+    };
+    std::unordered_map<uint32_t, Pick> picked;
     std::unordered_map<uint32_t, std::vector<uint32_t>> parts_of;
     for (uint32_t id = 0; id < spf.max_id(); ++id) {
         const auto type = spf.type(id);
@@ -74,12 +157,14 @@ Forward move_forward(const SpfFile& spf, const std::vector<ForwardRule>& rules, 
         const auto set_attributes = attributes_of(spf.line(set[0]));
         if (set_attributes.size() != 5) continue;
         const std::string name = quoted_in(set_attributes[2]);
-        for (const ForwardRule& rule : rules) {
-            if (rule.set != name) continue;
-            for (const uint32_t property : refs_in(set_attributes[4])) {
-                const auto parts = attributes_of(spf.line(property));
-                if (parts.size() < 3 || quoted_in(parts[0]) != rule.property || quoted_in(parts[2]) != rule.value) continue;
-                for (const uint32_t object : refs_in(attributes[4])) picked[object] = rule.millimetres / 1000 / metres;
+        for (const bool layer : {false, true}) {
+            for (const ForwardRule& rule : layer ? layers : rules) {
+                if (rule.set != name) continue;
+                for (const uint32_t property : refs_in(set_attributes[4])) {
+                    const auto parts = attributes_of(spf.line(property));
+                    if (parts.size() < 3 || quoted_in(parts[0]) != rule.property || quoted_in(parts[2]) != rule.value) continue;
+                    for (const uint32_t object : refs_in(attributes[4])) (layer ? picked[object].step : picked[object].distance) = rule.millimetres / 1000 / metres;
+                }
             }
         }
     }
@@ -106,16 +191,24 @@ Forward move_forward(const SpfFile& spf, const std::vector<ForwardRule>& rules, 
     uint32_t next = spf.max_id();
     std::vector<std::string> added;
     std::unordered_map<uint32_t, std::string> replaced;
-    for (const auto& [assembly, distance] : picked) {
+    // In order, so that a run writes the same file every time
+    std::vector<uint32_t> order;
+    for (const auto& [assembly, pick] : picked) order.push_back(assembly);
+    std::sort(order.begin(), order.end());
+    for (const uint32_t assembly : order) {
+        double distance = picked[assembly].distance;
+        const double step = picked[assembly].step;
         const auto parts = parts_of.find(assembly);
         if (parts == parts_of.end() || parts->second.empty()) continue;
 
-        // Each part's points in the world, and its placement
+        // Each part's points in the world, its placement, and which way it faces
         struct Part {
             uint32_t id;
             std::string placement;
             std::optional<Rigid> place;
             std::vector<Vector> points;
+            Vector facing{0, 0, 0};
+            double size = 0;
         };
         std::vector<Part> all;
         for (const uint32_t id : parts->second) {
@@ -130,7 +223,10 @@ Forward move_forward(const SpfFile& spf, const std::vector<ForwardRule>& rules, 
                     const auto items = attributes_of(spf.line(representation));
                     if (items.size() != 4) continue;
                     for (const uint32_t item : refs_in(items[3])) {
-                        for (const Vector& p : points_of(spf, item)) part.points.push_back(applied(*part.place, p));
+                        std::vector<Vector> world;
+                        for (const Vector& p : points_of(spf, item)) world.push_back(applied(*part.place, p));
+                        if (step > 0) facing_of(spf, item, world, part.facing, part.size);
+                        part.points.insert(part.points.end(), world.begin(), world.end());
                     }
                 }
             }
@@ -171,7 +267,9 @@ Forward move_forward(const SpfFile& spf, const std::vector<ForwardRule>& rules, 
             for (const Vector& p : part.points) legend += dot(p, normal) - plate_middle, ++count;
         }
         const double clear = 0.0005 / metres;  // half a millimetre: a legend in the plate's plane doesn't say
-        if (count && std::abs(legend / count) >= clear) {
+        if (distance <= 0) {
+            // Only layered: which way is forward doesn't matter, as each sheet goes out the way it faces
+        } else if (count && std::abs(legend / count) >= clear) {
             if (legend < 0) normal = {-normal[0], -normal[1], 0};
         } else {
             // Forward is away from what it's on, such as its post: what touches it, whatever its site ID
@@ -193,41 +291,101 @@ Forward move_forward(const SpfFile& spf, const std::vector<ForwardRule>& rules, 
             }
             if (std::abs(behind) < clear) {
                 ++forward.unsure;
-                continue;
+                // It can still be layered, where it is
+                if (step <= 0) continue;
+                distance = 0;
+            } else if (behind > 0) {
+                normal = {-normal[0], -normal[1], 0};
             }
-            if (behind > 0) normal = {-normal[0], -normal[1], 0};
         }
 
-        // One placement for all its parts, from where they were, moved forward: they share the model's origin's
+        // Its parts are placed from where they were, moved: they share the model's origin's
         const std::string& from = all.front().placement;
         const auto relative = refs_in(from);
         if (relative.size() != 1 || std::any_of(all.begin(), all.end(), [&](const Part& p) { return p.placement != from; })) {
             ++forward.unsure;
             continue;
         }
+
+        // How many steps out each sheet goes, to the side it faces: one more than the most of any bigger sheet on
+        // that side it lies over. One wound both ways faces neither, and stays in the middle.
+        std::vector<int> side(all.size(), 0);
+        std::vector<uint32_t> steps(all.size(), 0);
+        if (step > 0) {
+            const Vector along{std::cos(angle), std::sin(angle), 0};
+            struct Flat {
+                double low[2] = {1e300, 1e300}, high[2] = {-1e300, -1e300};
+            };
+            std::vector<Flat> flat(all.size());
+            for (size_t i = 0; i < all.size(); ++i) {
+                for (const Vector& p : all[i].points) {
+                    const double at[2] = {dot(p, along), p[2]};
+                    for (int a = 0; a < 2; ++a) flat[i].low[a] = std::min(flat[i].low[a], at[a]), flat[i].high[a] = std::max(flat[i].high[a], at[a]);
+                }
+                if (all[i].size <= 0) continue;
+                const double way = dot(all[i].facing, normal) / all[i].size;
+                if (way > 0.9) side[i] = 1;
+                else if (way < -0.9) side[i] = -1;
+                else ++forward.sheets_unsure;
+            }
+            // Biggest first; of the same size, the one written first is under
+            std::vector<size_t> by_size(all.size());
+            for (size_t i = 0; i < all.size(); ++i) by_size[i] = i;
+            std::stable_sort(by_size.begin(), by_size.end(), [&](size_t a, size_t b) { return all[a].size > all[b].size; });
+            const double touch = 0.001 / metres;  // sheets only a millimetre over each other, at their edges, are side by side
+            for (size_t k = 0; k < by_size.size(); ++k) {
+                const size_t i = by_size[k];
+                if (!side[i]) continue;
+                uint32_t under = 0;
+                for (size_t m = 0; m < k; ++m) {
+                    const size_t j = by_size[m];
+                    if (side[j] != side[i]) continue;
+                    bool over = true;
+                    for (int a = 0; a < 2; ++a) over = over && std::min(flat[i].high[a], flat[j].high[a]) - std::max(flat[i].low[a], flat[j].low[a]) > touch;
+                    if (over) under = std::max(under, steps[j]);
+                }
+                steps[i] = under + 1;
+                forward.most_layers = std::max(forward.most_layers, steps[i]);
+                ++forward.sheets;
+            }
+        }
+
+        // A placement for each distance a part goes, from where they were
         const Rigid& place = *all.front().place;
-        const Vector move{normal[0] * distance, normal[1] * distance, 0};
-        Vector local;
-        for (int a = 0; a < 3; ++a) local[a] = dot(place.axes[a], move);
-        char text[160];
-        std::snprintf(text, sizeof text, "IFCCARTESIANPOINT((%.9g,%.9g,%.9g));", local[0], local[1], local[2]);
-        const uint32_t point = next++;
-        added.push_back("#" + std::to_string(point) + "=" + text);
-        const uint32_t axes = next++;
-        added.push_back("#" + std::to_string(axes) + "=IFCAXIS2PLACEMENT3D(#" + std::to_string(point) + ",$,$);");
-        const uint32_t placement = next++;
-        added.push_back("#" + std::to_string(placement) + "=IFCLOCALPLACEMENT(#" + std::to_string(relative[0]) + ",#" + std::to_string(axes) + ");");
-        for (const Part& part : all) {
+        std::map<std::pair<int, uint32_t>, uint32_t> placements;
+        for (size_t i = 0; i < all.size(); ++i) {
+            const auto key = std::make_pair(side[i], steps[i]);
+            auto at = placements.find(key);
+            if (at == placements.end()) {
+                const double out = distance + side[i] * static_cast<double>(steps[i]) * step;
+                const Vector move{normal[0] * out, normal[1] * out, 0};
+                Vector local;
+                for (int a = 0; a < 3; ++a) local[a] = dot(place.axes[a], move);
+                char text[160];
+                std::snprintf(text, sizeof text, "IFCCARTESIANPOINT((%.9g,%.9g,%.9g));", local[0], local[1], local[2]);
+                const uint32_t point = next++;
+                added.push_back("#" + std::to_string(point) + "=" + text);
+                const uint32_t axes = next++;
+                added.push_back("#" + std::to_string(axes) + "=IFCAXIS2PLACEMENT3D(#" + std::to_string(point) + ",$,$);");
+                const uint32_t placement = next++;
+                added.push_back("#" + std::to_string(placement) + "=IFCLOCALPLACEMENT(#" + std::to_string(relative[0]) + ",#" + std::to_string(axes) + ");");
+                at = placements.emplace(key, placement).first;
+            }
+            const Part& part = all[i];
             auto attributes = attributes_of(spf.line(part.id));
             const auto line = spf.line(part.id);
             std::string rewritten(line.substr(0, line.find('(') + 1));
-            for (size_t i = 0; i < attributes.size(); ++i) rewritten.append(i ? "," : "").append(i == 5 ? "#" + std::to_string(placement) : std::string(attributes[i]));
+            for (size_t a = 0; a < attributes.size(); ++a) rewritten.append(a ? "," : "").append(a == 5 ? "#" + std::to_string(at->second) : std::string(attributes[a]));
             rewritten += ");";
             replaced[part.id] = rewritten;
         }
-        ++forward.faces;
+        if (distance > 0) ++forward.faces;
+        if (step > 0) {
+            ++forward.layered;
+            forward.assemblies.insert(assembly);
+        }
     }
-    if (!forward.faces) return forward;
+    if (replaced.empty()) return forward;
 
     std::ofstream out(path, std::ios::binary);
     out << spf.header();
